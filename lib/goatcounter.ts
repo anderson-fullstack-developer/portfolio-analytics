@@ -15,6 +15,8 @@ export type Stat = { id: string; name: string; count: number };
 
 export type RawData = {
   demo: boolean;
+  /** ISO time of the last good fetch, set only when the API failed and older data is shown instead. */
+  staleSince?: string;
   start: string;
   end: string;
   total: number;
@@ -57,24 +59,50 @@ export function addDays(date: Date, days: number) {
   return copy;
 }
 
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// How long the API asks us to wait after a 429: "try again in 460.14ms", Retry-After or X-Rate-Limit-Reset.
+async function retryDelay(res: Response): Promise<number> {
+  const body = await res.text().catch(() => "");
+  const ms = /try again in ([\d.]+)ms/.exec(body)?.[1];
+  if (ms) return Number(ms) + 100;
+  const seconds = Number(res.headers.get("retry-after") ?? res.headers.get("x-rate-limit-reset"));
+  return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 + 100 : 600;
+}
+
+// A API aceita 4 pedidos por segundo e cada página faz 6: um 429 é normal e resolve-se esperando um pouco.
 async function gc(path: string, params: Record<string, string>): Promise<any> {
   const site = process.env.GOATCOUNTER_SITE || "andersonneto";
   const url = new URL(`https://${site}.goatcounter.com/api/v0${path}`);
   for (const [key, value] of Object.entries(params)) {
     url.searchParams.set(key, value);
   }
-  const res = await fetch(url, {
-    headers: {
-      Authorization: `Bearer ${process.env.GOATCOUNTER_TOKEN}`,
-      "Content-Type": "application/json"
-    },
-    // A API tem limite de pedidos: cada resposta fica em cache 5 minutos.
-    next: { revalidate: 300 }
-  });
-  if (!res.ok) {
-    throw new Error(`GoatCounter ${path} respondeu ${res.status}`);
+  const attempts = 4;
+  for (let attempt = 1; ; attempt += 1) {
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        headers: {
+          Authorization: `Bearer ${process.env.GOATCOUNTER_TOKEN}`,
+          "Content-Type": "application/json"
+        },
+        // Cada resposta fica em cache 5 minutos (os erros não ficam em cache).
+        next: { revalidate: 300 }
+      });
+    } catch (e) {
+      if (attempt >= 2) throw e;
+      await sleep(500);
+      continue;
+    }
+    if (res.ok) {
+      return res.json();
+    }
+    const retryable = res.status === 429 || res.status >= 500;
+    if (!retryable || attempt >= attempts) {
+      throw new Error(`GoatCounter ${path} respondeu ${res.status}`);
+    }
+    await sleep(res.status === 429 ? Math.min(await retryDelay(res), 2500) : 500);
   }
-  return res.json();
 }
 
 // Listas secundárias (países, dispositivos…) não devem derrubar o painel.
@@ -90,7 +118,22 @@ export function hasToken() {
   return Boolean(process.env.GOATCOUNTER_TOKEN);
 }
 
+// Últimos dados bons por período, na memória da instância: se a API falhar, o painel mostra-os em vez de um erro.
+const lastGood = new Map<number, { data: RawData; at: string }>();
+
 export async function loadData(days: number): Promise<RawData> {
+  try {
+    const data = await loadFresh(days);
+    if (!data.demo) lastGood.set(days, { data, at: new Date().toISOString() });
+    return data;
+  } catch (e) {
+    const cached = lastGood.get(days);
+    if (cached) return { ...cached.data, staleSince: cached.at };
+    throw e;
+  }
+}
+
+async function loadFresh(days: number): Promise<RawData> {
   const today = new Date();
   const end = isoDay(today);
   const start = isoDay(addDays(today, -(days - 1)));

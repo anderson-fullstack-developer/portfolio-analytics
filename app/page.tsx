@@ -46,6 +46,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
           {RANGES.map((range) => (
             <Link
               key={range.days}
+              prefetch={false}
               href={`/?dias=${range.days}`}
               className={`range${range.days === days ? " is-active" : ""}`}
               aria-current={range.days === days ? "page" : undefined}
@@ -67,6 +68,14 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
       {model?.demo && (
         <p className="banner">
           <strong>Dados de demonstração.</strong> Defina <code>GOATCOUNTER_TOKEN</code> para ver as visitas reais.
+        </p>
+      )}
+
+      {model?.staleSince && (
+        <p className="banner">
+          <strong>A mostrar os últimos dados obtidos</strong> (
+          {new Date(model.staleSince).toLocaleTimeString("pt-PT", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/Lisbon" })}
+          ). O GoatCounter não respondeu agora; atualize daqui a pouco.
         </p>
       )}
 

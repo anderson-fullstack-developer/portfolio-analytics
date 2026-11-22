@@ -5,6 +5,7 @@ export type Point = { key: string; label: string; value: number };
 
 export type Model = {
   demo: boolean;
+  staleSince?: string;
   days: number;
   start: string;
   end: string;
@@ -226,6 +227,7 @@ export function buildModel(raw: RawData, days: number): Model {
 
   return {
     demo: raw.demo,
+    staleSince: raw.staleSince,
     days,
     start: raw.start,
     end: raw.end,
